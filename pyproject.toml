@@ -1,0 +1,23 @@
+﻿[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mimo-vision-mcp"
+version = "1.1.0"
+description = "Minimal Model Context Protocol (MCP) server for MiMo vision model"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [
+    {name = "yc5991"}
+]
+keywords = ["mcp", "model-context-protocol", "vision", "mimo", "codex", "llm"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+
+[project.scripts]
+mimo-vision-mcp = "mimo_vision_mcp:main"
