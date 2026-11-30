@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Minimal MCP stdio server: local image -> MiMo chat-completions API -> text.
 
 Environment:
@@ -6,7 +6,7 @@ Environment:
   MIMO_API_BASE         default https://opencode.ai/zen/go/v1/chat/completions
   MIMO_MODEL            default mimo-v2.5
   MIMO_DEFAULT_PROMPT   default "请详细描述这张图片的内容。"
-  MIMO_CURL             default curl.exe
+  MIMO_CURL             default curl (Windows resolves curl -> curl.exe)
 
 Encoding notes (Windows):
   - The MCP client writes UTF-8 (or ANSI/GBK) JSON to stdin. We read raw bytes
@@ -22,11 +22,23 @@ import os
 import subprocess
 import sys
 
+try:  # single source of truth for the version: the installed package metadata
+    from importlib.metadata import version as _pkg_version
+
+    SERVER_VERSION = _pkg_version("mimo-vision-mcp")
+except Exception:  # not installed (e.g. running straight from a checkout)
+    SERVER_VERSION = "1.1.0"
+
 API_BASE = os.environ.get("MIMO_API_BASE", "https://opencode.ai/zen/go/v1/chat/completions")
 API_KEY = os.environ.get("MIMO_API_KEY", "")
 MODEL = os.environ.get("MIMO_MODEL", "mimo-v2.5")
 DEFAULT_PROMPT = os.environ.get("MIMO_DEFAULT_PROMPT", "请详细描述这张图片的内容。")
-CURL = os.environ.get("MIMO_CURL", "curl.exe")
+CURL = os.environ.get("MIMO_CURL", "curl")
+
+# Image hardening: only real images may leave the machine. The extension
+# whitelist and the hard size ceiling are re-checked after resolving links.
+ALLOWED_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 TOOLS = [{
     "name": "mimo_vision",
@@ -36,7 +48,7 @@ TOOLS = [{
         "properties": {
             "image_path": {
                 "type": "string",
-                "description": "Absolute path to a local image file (png/jpg/webp/gif/bmp)."
+                "description": "Absolute path to a local image file (png/jpg/jpeg/webp, max 10 MB)."
             },
             "prompt": {
                 "type": "string",
@@ -64,6 +76,43 @@ def send_error(msg_id, code, message):
 def mime_for(path):
     m = mimetypes.guess_type(path)[0]
     return m or "image/png"
+
+
+def resolve_image_path(image_path):
+    """Validate image_path and return the resolved real path.
+
+    Rejects non-image extensions, symlinks and oversized files *before* any
+    bytes are read, so a rejected path is never base64-encoded or uploaded.
+    The real path is re-validated after resolution: a link (or any other
+    indirection) must not smuggle a different kind of file past the checks.
+    """
+    if not isinstance(image_path, str) or not image_path.strip():
+        raise ValueError("image_path must be a non-empty string")
+    requested = os.path.abspath(os.path.expanduser(image_path))
+    ext = os.path.splitext(requested)[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise ValueError(
+            f"image_path rejected: extension '{ext or '(none)'}' is not allowed "
+            f"(allowed: {', '.join(sorted(ALLOWED_IMAGE_EXTS))})"
+        )
+    if os.path.islink(requested):
+        raise ValueError("image_path rejected: symbolic links are not allowed")
+    real = os.path.realpath(requested)
+    real_ext = os.path.splitext(real)[1].lower()
+    if real_ext not in ALLOWED_IMAGE_EXTS:
+        raise ValueError(
+            "image_path rejected: resolved target is not an allowed image "
+            f"(resolved: {real})"
+        )
+    if not os.path.isfile(real):
+        raise FileNotFoundError(f"image_path does not exist: {image_path}")
+    size = os.path.getsize(real)
+    if size > MAX_IMAGE_BYTES:
+        raise ValueError(
+            f"image_path rejected: file is {size} bytes, over the "
+            f"{MAX_IMAGE_BYTES // (1024 * 1024)} MB limit"
+        )
+    return real
 
 
 def call_mimo(image_b64, mime, prompt, model):
@@ -110,13 +159,12 @@ def handle_call(msg_id, params):
         return
     try:
         image_path = args.get("image_path")
-        if not image_path or not os.path.isfile(image_path):
-            raise FileNotFoundError(f"image_path does not exist: {image_path}")
+        real_path = resolve_image_path(image_path)
         prompt = args.get("prompt") or DEFAULT_PROMPT
         model = args.get("model") or MODEL
-        with open(image_path, "rb") as f:
+        with open(real_path, "rb") as f:
             image_b64 = base64.b64encode(f.read()).decode("ascii")
-        text = call_mimo(image_b64, mime_for(image_path), prompt, model)
+        text = call_mimo(image_b64, mime_for(real_path), prompt, model)
         send({"jsonrpc": "2.0", "id": msg_id, "result": {"content": [{"type": "text", "text": text}], "isError": False}})
     except Exception as exc:
         send({"jsonrpc": "2.0", "id": msg_id, "result": {
@@ -136,6 +184,9 @@ def decode_line(raw):
 
 
 def main():
+    if not API_KEY:
+        # stderr is the MCP-sanctioned log channel; stdout must stay pure JSON-RPC.
+        print("mimo-vision-mcp: MIMO_API_KEY is not set; tools/call will fail with 401", file=sys.stderr)
     for raw in sys.stdin.buffer:
         line = decode_line(raw).strip()
         if not line:
@@ -150,7 +201,7 @@ def main():
             send({"jsonrpc": "2.0", "id": msg_id, "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "mimo-vision-mcp", "version": "1.1.0"},
+                "serverInfo": {"name": "mimo-vision-mcp", "version": SERVER_VERSION},
             }})
         elif method == "notifications/initialized":
             continue
@@ -160,6 +211,10 @@ def main():
             send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}})
         elif method == "tools/call":
             handle_call(msg_id, msg.get("params"))
+        elif msg_id is not None:
+            # JSON-RPC 2.0 requires -32601 for unknown methods; staying silent
+            # makes strict clients (Codex / Claude Desktop) hang until timeout.
+            send_error(msg_id, -32601, f"Method not found: {method}")
 
 
 if __name__ == "__main__":

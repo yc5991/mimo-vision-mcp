@@ -1,4 +1,4 @@
-﻿[build-system]
+[build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
@@ -19,5 +19,18 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 
+[project.urls]
+Homepage = "https://github.com/yc5991/mimo-vision-mcp"
+Repository = "https://github.com/yc5991/mimo-vision-mcp"
+
 [project.scripts]
 mimo-vision-mcp = "mimo_vision_mcp:main"
+
+# The project ships a single top-level module at src/mimo_vision_mcp.py.
+# Declare it explicitly so packaging never depends on setuptools auto-discovery
+# (src-layout auto-discovery of a bare .py file is easy to lose on upgrades).
+[tool.setuptools]
+py-modules = ["mimo_vision_mcp"]
+
+[tool.setuptools.package-dir]
+"" = "src"

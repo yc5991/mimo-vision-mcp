@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: py${{ matrix.python-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.9", "3.11", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install (editable, no runtime deps)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+          python -m pip install -e .
+
+      - name: Byte-compile
+        run: python -m compileall -q src tests
+
+      - name: Offline MCP protocol tests
+        run: python -m pytest tests/test_protocol.py -q
+
+      - name: Build wheel
+        run: python -m pip wheel . --no-deps -w dist
+
+      - name: Console entry point smoke test
+        run: |
+          python -c "import json, subprocess; r = subprocess.run(['mimo-vision-mcp'], input=b'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n', capture_output=True, timeout=60); d = json.loads(r.stdout.decode('utf-8').splitlines()[0]); assert d['result']['tools'][0]['name'] == 'mimo_vision', d; print('entry point ok')"
