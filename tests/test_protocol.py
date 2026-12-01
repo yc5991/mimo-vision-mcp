@@ -55,6 +55,8 @@ def fake_api():
 
 def run_server(requests, api_base, extra_env=None):
     env = os.environ.copy()
+    for key in ("VISION_API_URL", "VISION_API_KEY", "VISION_MODEL", "VISION_IMAGE_URL_HOSTS", "MIMO_MODEL"):
+        env.pop(key, None)
     env.update({"MIMO_API_KEY": "sk-offline-test", "MIMO_API_BASE": api_base, "MIMO_CURL": "curl"})
     env.update(extra_env or {})
     payload = "\n".join(json.dumps(r, ensure_ascii=False) for r in requests) + "\n"
@@ -87,7 +89,7 @@ def test_tools_list_exposes_mimo_vision_schema():
     _, _, by_id = run_server([{"jsonrpc": "2.0", "id": 2, "method": "tools/list"}], "http://127.0.0.1:1/x")
     tools = by_id[2]["result"]["tools"]
     assert [t["name"] for t in tools] == ["mimo_vision"]
-    assert tools[0]["inputSchema"]["required"] == ["image_path"]
+    assert {"image_path", "image_paths", "image_urls"} <= tools[0]["inputSchema"]["properties"].keys()
 
 
 def test_unknown_method_returns_jsonrpc_error_not_silence():
@@ -117,6 +119,40 @@ def test_tool_call_round_trip_against_fake_api(fake_api, tmp_path):
     sent = _FakeAPI.calls[0]
     assert sent["model"] == "mimo-v2.5"
     assert sent["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_compare_local_and_remote_images_with_provider_override(fake_api, tmp_path):
+    image = tmp_path / "first.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    _, _, by_id = run_server([{
+        "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+        "params": {"name": "mimo_vision", "arguments": {
+            "image_paths": [str(image)],
+            "image_urls": ["https://images.example.com/second.png"],
+            "prompt": "Compare the two images",
+        }},
+    }], "http://127.0.0.1:1/x", {
+        "VISION_API_URL": fake_api, "VISION_API_KEY": "",
+        "VISION_MODEL": "local-vision", "VISION_IMAGE_URL_HOSTS": "images.example.com",
+    })
+    assert by_id[10]["result"]["isError"] is False
+    sent = _FakeAPI.calls[0]
+    assert sent["model"] == "local-vision"
+    content = sent["messages"][0]["content"]
+    assert content[0]["text"] == "Compare the two images"
+    assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert content[2]["image_url"]["url"] == "https://images.example.com/second.png"
+
+
+def test_unconfigured_image_host_is_rejected(fake_api):
+    _, _, by_id = run_server([{
+        "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+        "params": {"name": "mimo_vision", "arguments": {
+            "image_urls": ["https://images.example.com/example.png"],
+        }},
+    }], fake_api)
+    assert by_id[11]["result"]["isError"] is True
+    assert _FakeAPI.calls == []
 
 
 def test_rejects_disallowed_extension_without_upload(fake_api, tmp_path):

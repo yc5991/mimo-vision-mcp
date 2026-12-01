@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 
-A lightweight **Model Context Protocol (MCP)** stdio server that enables LLM agents (such as Codex CLI/Desktop, Claude Desktop) to invoke the **MiMo Vision** model (`mimo-v2.5`) for local image understanding and OCR.
+A lightweight **Model Context Protocol (MCP)** stdio server for OCR and image comparison with an OpenAI-compatible vision model. The default provider is MiMo. Configure a different endpoint and vision model through environment variables.
 
 ---
 
@@ -16,7 +16,7 @@ Codex / Claude (Client)
 src/mimo_vision_mcp.py
    │ (curl with stream base64 payload)
    ▼
-https://opencode.ai/zen/go/v1/chat/completions (model: mimo-v2.5)
+Configured /chat/completions endpoint (default: MiMo)
    │ (JSON Response)
    ▼
 Recognition / Description Text returned to Client
@@ -56,17 +56,26 @@ mimo-vision-mcp/
 | `MIMO_DEFAULT_PROMPT` | `请详细描述这张图片的内容。` | 默认识别提示词 |
 | `MIMO_CURL` | `curl` | 用于发起 HTTP 请求的 curl 可执行程序（Windows 上 `curl` 即 `curl.exe`） |
 
+`VISION_API_URL` 接受完整的 Chat Completions 地址，使用该服务自己的 `VISION_API_KEY`。`VISION_MODEL` 选择支持图片输入的模型。已有 MiMo 配置可继续使用。
+
+| 服务 | `VISION_API_URL` |
+|---|---|
+| OpenAI | [`https://api.openai.com/v1/chat/completions`](https://developers.openai.com/api/docs/guides/images-vision) |
+| 硅基流动 | [`https://api.siliconflow.com/v1/chat/completions`](https://docs.siliconflow.com/en/api-reference/chat-completions/chat-completions) |
+| 本机 Ollama | [`http://127.0.0.1:11434/v1/chat/completions`](https://docs.ollama.com/api/openai-compatibility)，`VISION_API_KEY` 可留空 |
+
 ---
 
 ## 工具接口 (Tool Definition)
 
 ### `mimo_vision`
-向 MiMo 视觉模型发送本地图片，返回文字识别或描述结果。
+向配置的模型发送图片，返回识别、描述或对比结果。
 
 - **参数：**
-  - `image_path` *(string, 必填)*: 本地图片文件的绝对路径（仅支持 `.png`, `.jpg`, `.jpeg`, `.webp`，单文件上限 10 MB）。
+  - `image_path` 或 `image_paths` 提供一张或多张本地图片。支持 `.png`、`.jpg`、`.jpeg`、`.webp`，所有本地图片合计最多 10 MB。
+  - `image_urls` 提供 HTTPS 图片链接。用 `VISION_IMAGE_URL_HOSTS` 按逗号配置允许的域名。视觉服务负责下载图片，需支持 URL 输入。只配置自己信任且能控制重定向的图片域名。
   - `prompt` *(string, 可选)*: 自定义提示词，如 `"识别图中的文字"`、`"这张图里有什么物体？"`。
-  - `model` *(string, 可选)*: 模型名称覆盖，默认 `mimo-v2.5`。
+  - `model` 可覆盖当前模型。每次最多 4 张图，本地图在前，远程图在后。
 
 > ⚠️ **安全提示**：`image_path` 会先做扩展名白名单（png/jpg/jpeg/webp）与 10 MB 大小上限校验，并拒绝符号链接；路径经 `realpath` 解析后会再次校验，任一检查不通过即返回 `isError: true`，不会读取或上传任何内容。仍请只在信任的模型/客户端里启用本工具。
 
@@ -77,6 +86,14 @@ mimo-vision-mcp/
 ### 0. 安装
 
 无需任何第三方运行时依赖（仅需系统 `curl` 与 Python ≥ 3.9）。
+
+使用 uv 可直接从 GitHub 启动，无需预装 Python 包。
+
+```sh
+uvx --from git+https://github.com/yc5991/mimo-vision-mcp mimo-vision-mcp
+```
+
+在 Codex、Claude Code 或 Cursor 的 MCP stdio 配置里，可以把命令写为 `uvx`，依次传入 `--from`、`git+https://github.com/yc5991/mimo-vision-mcp`、`mimo-vision-mcp`，再给该服务配置环境变量。
 
 ```powershell
 # 在仓库根目录执行，安装后获得 mimo-vision-mcp 命令
