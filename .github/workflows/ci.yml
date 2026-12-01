@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-22.04, windows-latest]
         python-version: ["3.9", "3.11", "3.13"]
 
     steps:
@@ -42,5 +42,12 @@ jobs:
         run: python -m pip wheel . --no-deps -w dist
 
       - name: Console entry point smoke test
+        shell: python
         run: |
-          python -c "import json, subprocess; r = subprocess.run(['mimo-vision-mcp'], input=b'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n', capture_output=True, timeout=60); d = json.loads(r.stdout.decode('utf-8').splitlines()[0]); assert d['result']['tools'][0]['name'] == 'mimo_vision', d; print('entry point ok')"
+          import json
+          import subprocess
+          request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+          result = subprocess.run(["mimo-vision-mcp"], input=json.dumps(request) + "\n",
+                                  capture_output=True, encoding="utf-8", timeout=60, check=True)
+          reply = json.loads(result.stdout.splitlines()[0])
+          assert reply["result"]["tools"][0]["name"] == "mimo_vision", reply
